@@ -4,7 +4,7 @@
 const STATIC = !!window.BUOYCAST_STATIC;
 const SITE = window.BUOYCAST_SITE || {};
 const LIVE = SITE.mode === "live";
-const state = { station: null, stations: [], meta: null, cache: {} };
+const state = { station: null, stations: [], meta: null, cache: {}, view: null, req: 0, selLabel: null };
 const $ = (id) => document.getElementById(id);
 const SVG = "http://www.w3.org/2000/svg";
 const HOUR = 3600000;
@@ -28,6 +28,9 @@ const toApi = (v) => v + ":00Z";
 const fmtTime = (iso) => iso.replace("T", " ").slice(0, 16);
 const fmt = (x) => (x == null ? "n/a" : x.toFixed(2) + " m");
 const pct = (x) => (x == null ? "n/a" : (x >= 0 ? "+" : "") + (x * 100).toFixed(1) + "%");
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const fmtDay = (ms) => { const d = new Date(ms); return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`; };
+const fmtHour = (ms) => `${fmtDay(ms)} ${new Date(ms).toISOString().slice(11, 16)}`;
 
 function el(name, attrs, text) {
   const e = document.createElementNS(SVG, name);
@@ -140,47 +143,87 @@ function nearestStation(lat, lon) {
   return best;
 }
 
-async function init() {
-  if (STATIC) {
-    const b = $("banner");
-    b.hidden = false;
-    if (LIVE) {
-      b.textContent = `Live data: the latest NOAA buoy observations, fetched ${SITE.built_utc} UTC (source: ${SITE.source}). ` +
-        "This page is rebuilt every hour. There is no server: the forecasts and quality flags were calculated at that time by a model trained on 2022 to 2023 data.";
-    } else {
-      const why = SITE.mode === "sample-fallback"
-        ? "The live NOAA files could not be reached when this page was built, so this is the committed sample instead. "
-        : "";
-      b.textContent = `${why}Demo: everything here is precomputed from the sample data committed to the repository (built ${SITE.built}). ` +
-        "There is no server. The forecasts and quality flags were calculated once when the site was built, and the data runs from 2022 to 2024, not live.";
+const MARK = {
+  normal: { radius: 7, color: "#fff", weight: 2, fillColor: "#0b7a75", fillOpacity: 1 },
+  offline: { radius: 6, color: "#fff", weight: 2, fillColor: "#8a97a3", fillOpacity: 0.9 },
+  selected: { radius: 10, color: "#1c2733", weight: 3, fillColor: "#0b7a75", fillOpacity: 1 },
+};
+const markStyle = (s) => (s.online === false ? MARK.offline : MARK.normal);
+
+function stationLabel(s) {
+  return `${s.id}: ${s.name}` + (s.online === false ? " (no recent reading)" : "");
+}
+
+function setBanner() {
+  if (!STATIC) return;
+  const b = $("banner");
+  b.hidden = false;
+  if (LIVE) {
+    b.textContent = `Live data: NOAA buoy readings fetched ${SITE.built_utc} UTC, rebuilt every hour. ` +
+      "Forecasts made then by a model trained on 2022 to 2023 data (no server).";
+    // The hourly rebuild can stall. Say so instead of calling old readings "live".
+    const built = Date.parse(SITE.built_utc.replace(" ", "T") + ":00Z");
+    const age = (Date.now() - built) / HOUR;
+    if (age > 3) {
+      b.classList.add("warn");
+      b.textContent = `This copy is ${age < 48 ? Math.round(age) + " hours" : Math.round(age / 24) + " days"} old: the hourly rebuild has not run since. ` + b.textContent;
     }
+  } else {
+    const why = SITE.mode === "sample-fallback"
+      ? "The live NOAA files could not be reached when this page was built, so this is the committed sample instead. "
+      : "";
+    b.textContent = `${why}Demo: precomputed from the 2022 to 2024 sample committed to the repository (built ${SITE.built}), not live. ` +
+      "Forecasts and quality flags were calculated once at build time (no server).";
   }
+}
+
+// The opening station: a buoy with a current forecast, preferring one the model was trained on.
+function defaultStation() {
+  const ok = state.stations.filter((s) => s.current_forecast && s.online !== false);
+  return ok.find((s) => s.id === "46041") || ok.find((s) => s.trained) || ok[0] || state.stations[0];
+}
+
+async function init() {
+  setBanner();
   state.stations = await loadStations();
   const pts = [];
+  const picker = $("station");
+  picker.replaceChildren();
   for (const s of state.stations) {
-    const m = L.marker([s.lat, s.lon]).addTo(map);
-    if (s.online === false) m.setOpacity(0.45);
-    m.bindTooltip(s.id + (s.online === false ? " (no recent reading)" : ""));
+    const m = L.circleMarker([s.lat, s.lon], markStyle(s)).addTo(map);
+    m.bindTooltip(stationLabel(s), { direction: "top", offset: [0, -6] });
     s.marker = m;
     m.on("click", (ev) => { L.DomEvent.stopPropagation(ev); select(s); });
     pts.push([s.lat, s.lon]);
+    picker.appendChild(html("option", { value: s.id }, stationLabel(s)));
   }
+  picker.disabled = false;
+  picker.addEventListener("change", () => {
+    const s = state.stations.find((x) => x.id === picker.value);
+    if (s) { select(s); map.panTo(s.marker.getLatLng()); }
+  });
   map.fitBounds(pts, { padding: [30, 30] });
   if (STATIC) renderLiveReport();
   map.on("click", (ev) => {
     const n = nearestStation(ev.latlng.lat, ev.latlng.lng);
-    L.popup()
-      .setLatLng(ev.latlng)
-      .setContent(`Nearest station: ${n.s.id}, ${Math.round(n.d)} km away`)
-      .openOn(map);
+    const box = html("div", { className: "near-popup" }, `Nearest buoy: ${n.s.id}, ${Math.round(n.d)} km away`);
+    const go = html("button", { type: "button" }, `Show ${n.s.id}`);
+    go.addEventListener("click", () => { map.closePopup(); select(n.s); });
+    box.append(html("br"), go);
+    L.popup().setLatLng(ev.latlng).setContent(box).openOn(map);
   });
   if (STATIC) drawDrifters();
   $("horizon").addEventListener("change", refresh);
   $("end").addEventListener("change", refresh);
   $("vlead").addEventListener("change", renderVerification);
+  let t;
+  window.addEventListener("resize", () => {
+    clearTimeout(t);
+    t = setTimeout(() => { if (state.view) { renderChart(state.view); renderStrips(state.view.strips); } }, 150);
+  });
   loadReport();
-  // Open on a station that has a current forecast (live), or one with test-period forecasts (sample).
-  const first = state.stations.find((s) => s.current_forecast && s.online !== false);
+  $("hint").textContent = "Pick a buoy on the map or from the list.";
+  const first = defaultStation();
   if (first) select(first);
 }
 
@@ -191,18 +234,35 @@ function drawDrifters() {
   }
 }
 
+function highlight(s) {
+  for (const x of state.stations) x.marker.setStyle(x === s ? MARK.selected : markStyle(x));
+  s.marker.bringToFront();
+  if (state.selLabel) state.selLabel.remove();
+  state.selLabel = L.tooltip({ permanent: true, direction: "right", offset: [10, 0], className: "sel-label", interactive: false })
+    .setLatLng(s.marker.getLatLng())
+    .setContent(s.id)
+    .addTo(map);
+}
+
 function select(s) {
   state.station = s;
+  $("station").value = s.id;
+  highlight(s);
   $("hint").hidden = true;
   $("detail").hidden = false;
   $("name").textContent = `${s.id}: ${s.name}`;
+  const meta = $("meta");
+  meta.replaceChildren();
   if (LIVE) {
+    const stale = s.online === false;
+    meta.appendChild(html("span", { className: "pill" + (stale ? " stale" : "") }, stale ? "No recent reading" : "Reporting"));
+    if (!s.trained) meta.appendChild(html("span", { className: "pill untrained" }, "Not in training data"));
     const ago = s.age_hours < 1 ? "less than an hour ago" : `${Math.round(s.age_hours)} h before the page was built`;
-    $("meta").textContent = `Latest wave reading ${fmtTime(s.last_obs)} UTC (${ago}). ` + (s.trained
+    meta.append(`Latest wave reading ${fmtTime(s.last_obs)} UTC (${ago}). ` + (s.trained
       ? "The model was trained on this buoy."
-      : "This buoy was not in the training data, so its forecast is less reliable.");
+      : "This buoy was not in the training data, so its forecast is less reliable."));
   } else {
-    $("meta").textContent = `Data from ${s.first_obs.slice(0, 10)} to ${s.last_obs.slice(0, 10)} (UTC)`;
+    meta.textContent = `Data from ${s.first_obs.slice(0, 10)} to ${s.last_obs.slice(0, 10)} (UTC)`;
   }
   // The precomputed forecasts need their outcome to exist, so the last few hours are not offered
   // (except live, where the newest forecast is the point and has no outcome yet).
@@ -220,14 +280,22 @@ async function refresh() {
   if (!s || !$("end").value) return;
   const end = toApi($("end").value);
   const h = Number($("horizon").value);
-  $("note").textContent = "";
+  const req = ++state.req;
+  $("detail").setAttribute("aria-busy", "true");
   try {
     const view = await loadView(s, end, h);
+    if (req !== state.req) return; // a newer selection is already loading
+    view.end = Date.parse(end);
+    view.horizon = h;
+    state.view = view;
     renderForecast(view.fc, s);
     renderChart(view);
     renderStrips(view.strips);
   } catch (e) {
+    if (req !== state.req) return;
     $("note").textContent = "Could not load data: " + e.message;
+  } finally {
+    if (req === state.req) $("detail").removeAttribute("aria-busy");
   }
 }
 
@@ -253,37 +321,63 @@ function renderForecast(fc, s) {
   }
   for (const f of fc.forecasts) {
     const tr = body.insertRow();
-    [fmtTime(f.valid_time), fmt(f.mlp), fmt(f.linear), fmt(f.persistence)]
+    [`${fmtTime(f.valid_time)} (+${f.horizon_hours} h)`, fmt(f.mlp), fmt(f.linear), fmt(f.persistence)]
       .forEach((t) => (tr.insertCell().textContent = t));
   }
 }
+
+// A round tick step that gives about four or five gridlines.
+function niceStep(max) {
+  for (const s of [0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5]) if (max / s <= 5) return s;
+  return 10;
+}
+
+const SERIES = [["observed", "obs", "observed"], ["mlp", "mlp", "model"], ["persistence", "per", "persistence"]];
 
 function renderChart(view) {
   const rows = view.rows;
   const svg = $("chart");
   svg.replaceChildren();
-  const W = 640, H = 300, m = { l: 44, r: 12, t: 12, b: 28 };
+  // Draw in real pixels so text stays readable at any width (no scaling of the viewBox).
+  const W = Math.max(280, Math.round(svg.getBoundingClientRect().width) || 640);
+  const H = W < 500 ? 230 : 280;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const m = { l: 40, r: 14, t: 22, b: 26 };
   if (!rows.length) {
     svg.appendChild(el("text", { x: 20, y: 30 }, "No readings in this window."));
+    $("readout").textContent = " ";
     return;
   }
   const times = rows.map((r) => Date.parse(r.valid_time));
   const vals = rows.flatMap((r) => [r.observed, r.mlp, r.persistence]).filter((v) => v != null);
   const x0 = Math.min(...times), x1 = Math.max(...times);
-  const y1 = Math.max(0.5, ...vals) * 1.1;
+  const step = niceStep(Math.max(0.5, ...vals) * 1.05);
+  const y1 = Math.ceil((Math.max(0.5, ...vals) * 1.05) / step) * step;
   const X = (t) => m.l + ((t - x0) / Math.max(1, x1 - x0)) * (W - m.l - m.r);
   const Y = (v) => H - m.b - (v / y1) * (H - m.t - m.b);
 
-  for (let i = 0; i <= 4; i++) {
-    const v = (y1 * i) / 4;
-    svg.appendChild(el("line", { class: "grid", x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v) }));
-    svg.appendChild(el("text", { x: m.l - 6, y: Y(v) + 4, "text-anchor": "end" }, v.toFixed(1)));
+  // Hours after the end of the window have no observation yet: shade them as "ahead".
+  if (view.end < x1) {
+    svg.appendChild(el("rect", { class: "ahead", x: X(view.end), y: m.t, width: X(x1) - X(view.end), height: H - m.t - m.b }));
   }
-  svg.appendChild(el("text", { x: 4, y: 12 }, "m"));
-  for (let i = 0; i <= 3; i++) {
-    const t = x0 + ((x1 - x0) * i) / 3;
-    const label = new Date(t).toISOString().slice(5, 13).replace("T", " ") + "h";
-    svg.appendChild(el("text", { x: X(t), y: H - 8, "text-anchor": "middle" }, label));
+  for (let v = 0; v <= y1 + 1e-9; v += step) {
+    svg.appendChild(el("line", { class: v === 0 ? "base" : "grid", x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v) }));
+    svg.appendChild(el("text", { x: m.l - 6, y: Y(v) + 4, "text-anchor": "end" }, String(+v.toFixed(2))));
+  }
+  svg.appendChild(el("text", { class: "axis-title", x: 4, y: 13 }, "Wave height (m)"));
+  // One label per day at 00:00 UTC.
+  const firstDay = Math.ceil(x0 / (24 * HOUR)) * 24 * HOUR;
+  for (let t = firstDay; t <= x1; t += 24 * HOUR) {
+    svg.appendChild(el("line", { class: "grid", x1: X(t), x2: X(t), y1: m.t, y2: H - m.b }));
+    const x = X(t);
+    const anchor = x < m.l + 30 ? "start" : x > W - m.r - 30 ? "end" : "middle";
+    svg.appendChild(el("text", { x, y: H - 8, "text-anchor": anchor }, fmtDay(t)));
+  }
+  if (view.end >= x0 && view.end <= x1) {
+    svg.appendChild(el("line", { class: "now", x1: X(view.end), x2: X(view.end), y1: m.t, y2: H - m.b }));
+    const label = LIVE && view.end < x1 ? "latest reading" : "window end";
+    const right = X(view.end) > W - 110;
+    svg.appendChild(el("text", { x: X(view.end) + (right ? -4 : 4), y: m.t + 12, "text-anchor": right ? "end" : "start" }, label));
   }
   const line = (key, cls) => {
     // Break the line where a value is missing instead of drawing across the gap.
@@ -298,16 +392,70 @@ function renderChart(view) {
   line("persistence", "per");
   line("mlp", "mlp");
   line("observed", "obs");
-  // Observed readings the quality checks did not like.
+  // Observed readings the quality checks did not like (their legend entries only show when present).
   const flags = view.strips.wvht || [];
+  const has = (f) => flags.some((x, i) => x.flag === f && rows[i] && rows[i].observed != null);
+  document.querySelector("#legend .dot.suspect").parentElement.hidden = !has(3);
+  document.querySelector("#legend .dot.fail").parentElement.hidden = !has(4);
   flags.forEach((f, i) => {
     if ((f.flag === 3 || f.flag === 4) && rows[i] && rows[i].observed != null) {
       svg.appendChild(el("circle", { cx: X(times[i]), cy: Y(rows[i].observed), r: 5, class: "pt " + (f.flag === 4 ? "fail" : "suspect") }));
     }
   });
+
+  // Crosshair: hover, tap, or arrow keys read the values at one hour.
+  const cross = el("g", { visibility: "hidden" });
+  const vline = el("line", { class: "cross", y1: m.t, y2: H - m.b });
+  cross.appendChild(vline);
+  const dots = {};
+  for (const [key, cls] of SERIES) {
+    dots[key] = el("circle", { r: 4, class: "cdot", style: `fill: var(--${cls})` });
+    cross.appendChild(dots[key]);
+  }
+  svg.appendChild(cross);
+  const hit = el("rect", { class: "hit", x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b });
+  svg.appendChild(hit);
+  // Start on the hour at the end of the window (the forecast's issue time), or the last row.
+  let cur = times.findIndex((t) => t >= view.end);
+  if (cur < 0) cur = rows.length - 1;
+  const show = (i, visible) => {
+    cur = Math.max(0, Math.min(rows.length - 1, i));
+    const r = rows[cur], x = X(times[cur]);
+    vline.setAttribute("x1", x); vline.setAttribute("x2", x);
+    for (const [key] of SERIES) {
+      const v = r[key];
+      dots[key].setAttribute("visibility", v == null ? "hidden" : "inherit");
+      if (v != null) { dots[key].setAttribute("cx", x); dots[key].setAttribute("cy", Y(v)); }
+    }
+    cross.setAttribute("visibility", visible ? "visible" : "hidden");
+    const out = $("readout");
+    out.replaceChildren(html("b", {}, `${fmtHour(times[cur])} UTC:`), " ");
+    for (const [key, , name] of SERIES) {
+      const v = key === "observed" && r[key] == null && times[cur] > view.end ? "not yet" : fmt(r[key]);
+      out.append(html("span", { className: "v" }, `${name} ${v}`), " ");
+    }
+  };
+  const fromEvent = (ev) => {
+    const box = svg.getBoundingClientRect();
+    const px = ((ev.clientX - box.left) / box.width) * W;
+    const t = x0 + ((px - m.l) / (W - m.l - m.r)) * (x1 - x0);
+    return Math.round((t - x0) / HOUR);
+  };
+  hit.addEventListener("pointermove", (ev) => show(fromEvent(ev), true));
+  hit.addEventListener("pointerdown", (ev) => show(fromEvent(ev), true));
+  hit.addEventListener("pointerleave", () => show(cur, false));
+  svg.onkeydown = (ev) => {
+    const d = { ArrowLeft: -1, ArrowRight: 1, Home: -1e6, End: 1e6 }[ev.key];
+    if (d == null) return;
+    ev.preventDefault();
+    show(cur + d, true);
+  };
+  svg.onblur = () => show(cur, false);
+  show(cur, false);
+
   $("note").textContent = view.hasForecast && rows.some((r) => r.mlp != null)
-    ? `Each forecast is plotted at the time it is for, and was made ${$("horizon").value} hours earlier.` +
-      (LIVE && rows.some((r) => r.observed == null && r.mlp != null) ? " The last hours (no observation yet) are the newest forecast." : "")
+    ? `Each forecast is plotted at the time it is for, and was made ${view.horizon} hours earlier. Hover or tap the chart (or use the arrow keys) to read the values.` +
+      (LIVE && rows.some((r) => r.observed == null && r.mlp != null) ? " The shaded hours have no observation yet: that is the newest forecast." : "")
     : LIVE
       ? "No earlier forecasts to compare: a forecast needs 24 hours of readings first, and this buoy's file only holds the last 24 hours."
       : "No forecasts in this window: they exist for July to December 2024 only (the test period), and not at all for buoys with no data then.";
@@ -317,22 +465,26 @@ function renderChart(view) {
 
 const FLAG_CLASS = { 1: "pass", 2: "pass", 3: "suspect", 4: "fail", 9: "missing" };
 const VAR_LABEL = { wvht: "wave height", wspd: "wind speed", pres: "pressure", wtmp: "water temp" };
+const EVENT_LABEL = { ...VAR_LABEL, gst: "gust", atmp: "air temp", dpd: "wave period" };
+const EVENTS_SHOWN = 8;
 
 function renderStrips(strips) {
   const svg = $("qcstrip");
   svg.replaceChildren();
   const vars = Object.keys(strips).filter((v) => strips[v].length);
   if (!vars.length) {
+    svg.setAttribute("viewBox", "0 0 640 50");
     svg.appendChild(el("text", { x: 20, y: 30 }, "No quality flags for this window."));
     return;
   }
-  const left = 78, right = 12, rowH = 20;
-  svg.setAttribute("viewBox", `0 0 640 ${vars.length * (rowH + 6) + 4}`);
+  const W = Math.max(280, Math.round(svg.getBoundingClientRect().width) || 640);
+  const left = 84, right = 10, rowH = 18;
+  svg.setAttribute("viewBox", `0 0 ${W} ${vars.length * (rowH + 6) + 4}`);
   vars.forEach((v, r) => {
     const y = 4 + r * (rowH + 6);
-    svg.appendChild(el("text", { x: left - 8, y: y + 14, "text-anchor": "end" }, VAR_LABEL[v]));
+    svg.appendChild(el("text", { x: left - 8, y: y + 13, "text-anchor": "end" }, VAR_LABEL[v]));
     const cells = strips[v];
-    const w = (640 - left - right) / cells.length;
+    const w = (W - left - right) / cells.length;
     cells.forEach((c, i) => {
       svg.appendChild(el("rect", { x: left + i * w, y, width: Math.max(w, 1), height: rowH, class: "cell " + FLAG_CLASS[c.flag] }));
     });
@@ -341,6 +493,7 @@ function renderStrips(strips) {
 
 async function loadEvents(s) {
   const d = await stationData(s.id);
+  if (state.station !== s) return;
   $("events-box").hidden = false;
   $("events-title").textContent = LIVE
     ? "Flagged stretches at this station (recent readings)"
@@ -351,21 +504,30 @@ async function loadEvents(s) {
     ? `${d.n_events} ${d.n_events === 1 ? "stretch" : "stretches"} flagged by at least one test; showing the ${d.events.length === 1 ? "one" : "worst " + d.events.length}. Click one to move the window there.`
     : "No readings flagged at this station.";
   const t0 = Date.parse(d.start);
-  for (const ev of d.events) {
+  d.events.forEach((ev, k) => {
     const from = new Date(t0 + ev.start * HOUR);
     const to = new Date(t0 + (ev.start + ev.hours - 1) * HOUR);
     const li = html("li");
+    li.hidden = k >= EVENTS_SHOWN;
     const btn = html("button", { type: "button", className: "link" },
-      `${from.toISOString().slice(0, 16).replace("T", " ")}: ${VAR_LABEL[ev.var] || ev.var}, ${ev.test}, ${ev.flag === 4 ? "fail" : "suspect"} (${ev.hours} h)`);
+      `${from.toISOString().slice(0, 16).replace("T", " ")}: ${EVENT_LABEL[ev.var] || ev.var}, ${ev.test}, ${ev.flag === 4 ? "fail" : "suspect"} (${ev.hours} h)`);
     btn.addEventListener("click", () => {
       // Show the window that ends a day after the start of the stretch (or at its end).
       const endMs = Math.min(Math.max(to.getTime(), from.getTime() + 36 * HOUR), t0 + (d.hours - 1) * HOUR);
       $("end").value = toInput(new Date(endMs).toISOString());
       refresh();
+      $("chart-title").scrollIntoView({ behavior: "smooth", block: "start" });
     });
     li.appendChild(btn);
     ul.appendChild(li);
-  }
+  });
+  const more = $("events-more");
+  more.hidden = d.events.length <= EVENTS_SHOWN;
+  more.textContent = `Show all ${d.events.length}`;
+  more.onclick = () => {
+    for (const li of ul.children) li.hidden = false;
+    more.hidden = true;
+  };
 }
 
 // ---------- report: verification and quality-check summary ----------
@@ -384,9 +546,22 @@ async function loadReport() {
     $("verification").textContent = "Could not load the report: " + e.message;
     return;
   }
+  renderHeadline();
   renderVerification();
   renderQcSummary();
   renderOperational();
+}
+
+// The one-line result in the header, from the same numbers as the score card.
+function renderHeadline() {
+  const g = state.verification.leads["3"]?.overall;
+  if (!g) return;
+  const m = g.methods.mlp, p = g.methods.persistence;
+  const box = $("headline");
+  box.replaceChildren(html("b", {}, "Closer to the black line is better."),
+    ` On months it never saw, its 3 hour forecasts missed by ${m.mae.toFixed(3)} m on average, ` +
+    `vs ${p.mae.toFixed(3)} m for "no change" (${(m.skill_mae * 100).toFixed(1)}% less). `,
+    html("a", { href: "#report" }, "Score card"));
 }
 
 function renderOperational() {
@@ -511,4 +686,9 @@ function renderQcSummary() {
   $("qctable").replaceChildren(table);
 }
 
-init().catch((e) => ($("hint").textContent = "Could not load stations: " + e.message));
+init().catch((e) => {
+  const hint = $("hint");
+  hint.hidden = false;
+  hint.className = "status error";
+  hint.textContent = "Could not load the buoys: " + e.message + ". Try reloading the page.";
+});

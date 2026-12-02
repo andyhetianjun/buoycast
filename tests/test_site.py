@@ -12,7 +12,7 @@ def test_site_is_self_contained_and_matches_the_forecasts(tmp_path):
     page = (tmp_path / "index.html").read_text()
     # Local assets must be relative so the site works from any sub-folder, not only the top.
     local = re.findall(r'(?:src|href)="([^"]+)"', page)
-    assert all(u.startswith(("http", "style", "app", "config")) for u in local)
+    assert all(u.startswith(("http", "style", "app", "config", "#")) for u in local)
     assert "BUOYCAST_STATIC = true" in (tmp_path / "config.js").read_text()
     assert 'fetch("/' not in (tmp_path / "app.js").read_text()
 

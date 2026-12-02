@@ -3,21 +3,33 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>buoycast</title>
+<title>buoycast: wave forecasts for ocean buoys</title>
+<meta name="description" content="Wave height forecasts 3 and 6 hours ahead for ocean buoys, compared with two simple guesses, with quality checks on the readings.">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="style.css">
 <script src="config.js"></script>
 </head>
 <body>
 <header>
-  <h1>buoycast</h1>
-  <p>Short-term wave height forecasts for ocean buoys, with quality checks on the readings and a score card for the forecasts.</p>
+  <div class="head-row">
+    <h1>buoycast</h1>
+    <a class="jump" href="#report">How reliable is it?</a>
+  </div>
+  <p class="lede">Wave height forecasts 3 and 6 hours ahead for ocean buoys, made by a small neural network and checked against two simple guesses.</p>
+  <ol class="steps">
+    <li><b>Pick a buoy</b> on the map or from the list.</li>
+    <li><b>Read the chart:</b> <span class="key obs"></span>observed waves, <span class="key mlp"></span>the model's forecast, <span class="key per"></span>"waves stay as they are now".</li>
+    <li id="headline"><b>Closer to the black line is better.</b> The score card below has the numbers.</li>
+  </ol>
   <p id="banner" class="banner" hidden></p>
 </header>
 <main>
   <div id="map" aria-label="Map of buoy stations"></div>
-  <section id="panel">
-    <p id="hint">Click a station on the map. Click anywhere else to find the nearest station.</p>
+  <section id="panel" aria-label="Selected buoy">
+    <label class="picker">Buoy
+      <select id="station" disabled><option>Loading buoys...</option></select>
+    </label>
+    <p id="hint" class="status">Loading buoys...</p>
     <div id="detail" hidden>
       <h2 id="name"></h2>
       <p id="meta" class="muted"></p>
@@ -29,18 +41,22 @@
           <input id="end" type="datetime-local">
         </label>
       </div>
-      <h3>Forecast issued at the end of the window</h3>
-      <table id="fc"><thead><tr><th>Valid at (UTC)</th><th>MLP</th><th>Linear</th><th>Persistence</th></tr></thead><tbody></tbody></table>
-      <h3>Last 72 hours: observed vs forecast</h3>
-      <svg id="chart" viewBox="0 0 640 300" role="img" aria-label="Observed and forecast wave height"></svg>
+      <h3 id="chart-title">Wave height over 72 hours: observed vs forecast</h3>
       <ul id="legend">
         <li><span class="sw obs"></span>Observed</li>
-        <li><span class="sw mlp"></span>MLP forecast</li>
-        <li><span class="sw per"></span>Persistence</li>
+        <li><span class="sw mlp"></span>Model (MLP) forecast</li>
+        <li><span class="sw per"></span>Persistence (no change)</li>
         <li><span class="dot suspect"></span>Suspect reading</li>
         <li><span class="dot fail"></span>Failed reading</li>
       </ul>
+      <p id="readout" class="readout">&nbsp;</p>
+      <svg id="chart" viewBox="0 0 640 280" role="img" tabindex="0" aria-labelledby="chart-title"
+        aria-describedby="readout"></svg>
       <p class="muted" id="note"></p>
+      <h3>Forecast made at the end of the window</h3>
+      <table id="fc"><thead><tr><th>Valid at (UTC)</th><th><span class="sw mlp"></span>Model (MLP)</th><th>Linear</th><th><span class="sw per"></span>Persistence</th></tr></thead><tbody></tbody></table>
+      <p class="muted defs">Model: a small neural network that reads the buoy's last 24 hours. Linear: a straight-line
+        formula fitted to the same recent readings. Persistence: the latest reading, unchanged.</p>
       <h3>Quality flags in the same window</h3>
       <svg id="qcstrip" viewBox="0 0 640 100" role="img" aria-label="Quality flags for four variables"></svg>
       <ul id="qclegend" class="legend2">
@@ -53,18 +69,19 @@
         <h3 id="events-title">Flagged stretches at this station</h3>
         <p class="muted" id="events-note"></p>
         <ul id="events"></ul>
+        <button type="button" id="events-more" class="link" hidden></button>
       </div>
     </div>
   </section>
 </main>
-<section id="live-report" hidden>
+<section id="live-report" class="band" hidden>
   <h2>Recent track record (live data)</h2>
   <p class="muted">The saved model re-run over the last 30 days of each buoy's live file, using only readings up to each forecast time.
     These days are after the model's training period. Numbers are the average miss in metres (lower is better).
     Buoys whose live file only holds 24 hours (the Canadian ones) cannot be scored this way.</p>
-  <table id="hindcast" class="vtable"><thead><tr><th>Ahead</th><th>Buoy</th><th>Forecasts</th><th>Persistence</th><th>Linear</th><th>MLP</th></tr></thead></table>
+  <div class="scroll"><table id="hindcast" class="vtable"><thead><tr><th>Ahead</th><th>Buoy</th><th>Forecasts</th><th>Persistence</th><th>Linear</th><th>MLP</th></tr></thead></table></div>
 </section>
-<section id="report">
+<section id="report" class="band">
   <h2>How reliable is it?</h2>
   <p class="muted">Scores for the test period, July to December 2024: forecasts the model never saw during training.
     Skill is how much smaller the average error is than the "waves stay as they are" guess (persistence).
@@ -74,20 +91,20 @@
       <select id="vlead"><option value="3">3 hours</option><option value="6">6 hours</option></select>
     </label>
   </div>
-  <div id="verification"></div>
+  <div id="verification" class="scroll"><p class="status">Loading the score card...</p></div>
   <h2>Quality checks</h2>
   <p class="muted" id="qcnote"></p>
-  <div id="qctable"></div>
+  <div id="qctable" class="scroll"></div>
 </section>
-<section id="operational" hidden>
+<section id="operational" class="band" hidden>
   <h2>Against NOAA's wave model</h2>
   <p class="muted">The same buoys and the same forecast times, scored against what the buoy measured. GFS-Wave is NOAA's
     operational wave model (WAVEWATCH III driven by the GFS weather forecast). It covers four weeks of October 2024 and three
     buoys, so treat it as a small check, not a ranking. Average miss in metres (lower is better).</p>
-  <table id="optable" class="vtable"></table>
+  <div class="scroll"><table id="optable" class="vtable"></table></div>
   <p class="muted" id="opnote"></p>
 </section>
-<footer>
+<footer class="band">
   <p class="muted">Data: NOAA National Data Buoy Center (NDBC) standard meteorological files, including the live realtime files and the Canadian buoys (Environment and Climate Change Canada) that NDBC serves, and surface drifters from NOAA's Global Drifter Program, and GFS-Wave point forecasts from NOAA's open data on AWS. Map tiles: OpenStreetMap contributors.</p>
 </footer>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>

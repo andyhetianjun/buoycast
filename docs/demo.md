@@ -32,11 +32,14 @@ the site was built, from the sample data committed in this repository. The page 
 at the top. The data runs from 2022 to 2024, so it is not live, and forecasts exist
 only for the test months (July to December 2024).
 
-What is on it: the six buoys on a map; click one for its observed versus forecast
-chart and the forecast table; a strip of quality flags for the same hours; a list of
-flagged stretches you can click to jump to; the drifting buoy tracks (purple); the
-verification report; and the quality-check counts. Clicking the map away from a
-marker tells you the nearest station and how far it is (calculated in the browser).
+What is on it: the six buoys on a map; click one (or pick it from the list above the
+chart) for its observed versus forecast chart and the forecast table; a strip of quality
+flags for the same hours; a list of flagged stretches you can click to jump to; the
+drifting buoy tracks (purple); the verification report; and the quality-check counts.
+Hovering or tapping the chart, or using the arrow keys on it, shows the values at one
+hour. Clicking the map away from a marker tells you the nearest station and how far it
+is (calculated in the browser), with a button to open it. The line at the top with the
+average 3 hour miss is read from the same verification file as the report, not typed in.
 
 ## Build it
 

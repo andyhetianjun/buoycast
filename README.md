@@ -2,7 +2,7 @@
 
 I built a small wave-height forecaster from real ocean buoy measurements because, after working with ocean simulation data during my summer 2026 co-op at Fisheries and Oceans Canada, I wanted to try the other side: real measurements from the water, and whether a small neural network can forecast waves better than simple guesses.
 
-**Try it: <https://andyhetianjun.github.io/buoycast/>** (rebuilt every hour from NOAA's live buoy files; if NOAA cannot be reached it shows the committed 2022 to 2024 sample and says so)
+**Try it: <https://buoycast.andyhe.ca/>** (rebuilt every hour from NOAA's live buoy files; if NOAA cannot be reached it shows the committed 2022 to 2024 sample and says so)
 
 [![CI](https://github.com/andyhetianjun/buoycast/actions/workflows/ci.yml/badge.svg)](https://github.com/andyhetianjun/buoycast/actions/workflows/ci.yml)
 

@@ -1,6 +1,6 @@
 # The static demo (live version)
 
-The page at <https://andyhetianjun.github.io/buoycast/> is rebuilt every hour by
+The page at <https://buoycast.andyhe.ca/> is rebuilt every hour by
 `.github/workflows/pages.yml` with `uv run buoycast-site --live`. That command:
 
 1. downloads `https://www.ndbc.noaa.gov/data/realtime2/<station>.txt` for the six
@@ -48,7 +48,7 @@ cd site && python3 -m http.server 8765     # then open http://127.0.0.1:8765
 `src/buoycast/site.py` runs the saved models and the quality checks and writes one
 JSON file per station (about 0.7 MB each, before compression) plus an index with the
 verification report. The page files are copied from `web/`. All paths are relative,
-so it works under the `/buoycast/` path on GitHub Pages. `tests/test_site.py` checks
+so it works at buoycast.andyhe.ca or from any sub-folder. `tests/test_site.py` checks
 that, and that the stored forecasts match the ones from the forecast table.
 
 `.github/workflows/pages.yml` builds and deploys it on every push to `main`. I have
